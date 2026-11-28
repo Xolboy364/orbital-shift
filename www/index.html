@@ -1,0 +1,334 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+<meta name="theme-color" content="#060910">
+<title>Orbital Shift v5.2</title>
+<style>
+*{margin:0;padding:0;box-sizing:border-box;user-select:none;-webkit-user-select:none}
+body{background:#060910;color:#e2e8f0;font-family:system-ui,sans-serif;overflow:hidden;height:100vh;height:100dvh;touch-action:manipulation}
+canvas{display:block;position:absolute;inset:0}
+#topBar{position:absolute;top:16px;right:16px;z-index:20;display:flex;gap:8px}
+.iconBtn{background:rgba(15,23,42,.75);color:#cbd5e1;border:1px solid rgba(148,163,184,.25);border-radius:10px;padding:8px 11px;font-size:.85rem;font-weight:700}
+#ui{position:absolute;top:22px;width:100%;text-align:center;pointer-events:none;z-index:10}
+#score{font-size:3.5rem;font-weight:900;color:#fff;text-shadow:0 0 22px rgba(0,240,255,.4);line-height:1}
+#combo{font-size:1rem;font-weight:800;color:#fbbf24;height:22px;margin-top:5px}
+#best{font-size:.82rem;color:#64748b;letter-spacing:1.5px}
+#modeBadge{display:inline-block;margin-top:8px;padding:3px 12px;border-radius:12px;font-size:.72rem;font-weight:800;letter-spacing:1.5px;color:#00f0ff;border:1px solid rgba(0,240,255,.35)}
+#gaugeWrap{width:150px;height:4px;background:rgba(255,255,255,.08);border-radius:99px;margin:8px auto 0;overflow:hidden}
+#gaugeFill{height:100%;width:0;background:linear-gradient(90deg,#00f0ff,#fbbf24,#ff00e5)}
+#overlay{position:absolute;inset:0;background:rgba(6,9,16,.9);display:flex;flex-direction:column;justify-content:center;align-items:center;backdrop-filter:blur(7px);transition:opacity .25s;z-index:15}
+h1{font-size:2.35rem;letter-spacing:4px;margin-bottom:6px;color:#00f0ff}
+.sub{color:#fbbf24;font-size:.85rem;font-weight:800;letter-spacing:2.5px;margin-bottom:18px}
+p{color:#94a3b8;margin-bottom:28px;font-size:.95rem;text-align:center;max-width:340px;line-height:1.55;padding:0 16px}
+#startBtn{background:#00f0ff;color:#060910;border:none;padding:15px 46px;font-size:1.05rem;font-weight:900;border-radius:30px;letter-spacing:1.5px;box-shadow:0 0 25px rgba(0,240,255,.5)}
+#reviveBtn{display:none;background:transparent;color:#fbbf24;border:2px solid #fbbf24;padding:12px 26px;font-size:.9rem;font-weight:800;border-radius:30px;margin-bottom:14px}
+</style>
+</head>
+<body>
+<div id="topBar"><button class="iconBtn" id="soundBtn">🔊</button><button class="iconBtn" id="fsBtn">⛶</button></div>
+<div id="ui"><div id="score">0</div><div id="combo"></div><div id="best">BEST: 0</div><div id="modeBadge">2 ORBITS</div><div id="gaugeWrap"><div id="gaugeFill"></div></div></div>
+<div id="overlay"><h1 id="title">ORBITAL SHIFT</h1><div class="sub">VERSION 5.2</div><p id="desc">Tap the screen to switch orbits. Collect energy, dodge the lasers and fly through gates. Overdrive gives x2 points, Singularity x3 - but the danger grows too!</p><button id="reviveBtn">▶ WATCH AD TO CONTINUE</button><button id="startBtn">START</button></div>
+<canvas id="game"></canvas>
+<script>
+const $=id=>document.getElementById(id);
+const canvas=$('game'),ctx=canvas.getContext('2d');
+const scoreEl=$('score'),comboEl=$('combo'),bestEl=$('best'),modeBadge=$('modeBadge'),gaugeFill=$('gaugeFill'),overlay=$('overlay'),titleEl=$('title'),descEl=$('desc');
+let width,height,cx,cy,isPlaying=false,soundEnabled=true,score=0,combo=1,maxCombo=1,comboTimer=0;
+let bestScore=0;
+try{bestScore=Number(localStorage.getItem('orbital_best_v5')||0)}catch(e){}
+bestEl.innerText='BEST: '+bestScore;
+
+let baseOrbits=[68,122],currentOrbit=1,playerRadius=122,angle=0,baseSpeed=.037,direction=1,pulsePhase=0,coreSpin=0;
+let hasShield=false,slowMoTimer=0,gravityTimer=0,gravityPull=-1,overdrive=false,pulseWaveActive=false,singularityActive=false;
+let gravMilestone=0,dirMilestone=0,sevenMilestone=0;
+let trail=[],obstacles=[],collectibles=[],powerups=[],gates=[],particles=[],floatingTexts=[],shake=0;
+let rafId=0,lastT=0;
+
+let audioCtx=null;
+function playSound(f,type,d,vol=.1,slide=null){
+  if(!soundEnabled)return;
+  try{
+    audioCtx=audioCtx||new(window.AudioContext||window.webkitAudioContext)();
+    if(audioCtx.state==='suspended')audioCtx.resume();
+    const o=audioCtx.createOscillator(),g=audioCtx.createGain(),t=audioCtx.currentTime;
+    o.type=type;o.frequency.setValueAtTime(f,t);
+    if(slide)o.frequency.exponentialRampToValueAtTime(slide,t+d);
+    g.gain.setValueAtTime(vol,t);g.gain.exponentialRampToValueAtTime(.001,t+d);
+    o.connect(g);g.connect(audioCtx.destination);o.start();o.stop(t+d);
+  }catch(e){}
+}
+$('soundBtn').addEventListener('click',e=>{e.stopPropagation();soundEnabled=!soundEnabled;$('soundBtn').innerText=soundEnabled?'🔊':'🔇'});
+$('fsBtn').addEventListener('click',e=>{e.stopPropagation();
+  if(!document.fullscreenElement)document.documentElement.requestFullscreen?.().catch(()=>{});
+  else document.exitFullscreen?.().catch(()=>{});
+});
+
+function resize(){
+  const dpr=window.devicePixelRatio||1;
+  width=window.innerWidth;height=window.innerHeight;
+  canvas.width=width*dpr;canvas.height=height*dpr;
+  canvas.style.width=width+'px';canvas.style.height=height+'px';
+  ctx.setTransform(dpr,0,0,dpr,0,0);
+  cx=width/2;cy=height/2;
+}
+window.addEventListener('resize',resize);resize();
+
+function getActiveOrbits(){
+  const off=pulseWaveActive?Math.sin(pulsePhase)*14:0;
+  return baseOrbits.map((r,i)=>r+off*(i===0?-.5:i===1?.6:1.1));
+}
+function createParticles(x,y,color,n){for(let i=0;i<n;i++)particles.push({x,y,vx:(Math.random()-.5)*7.5,vy:(Math.random()-.5)*7.5,life:1,color})}
+function addFloatingText(x,y,text,color){floatingTexts.push({x,y,text,color,life:1})}
+const rOrbit=()=>Math.floor(Math.random()*baseOrbits.length);
+
+function spawnCollectible(){collectibles.push({orbit:rOrbit(),angle:angle+(Math.PI*.75+Math.random()*Math.PI*.9)*direction,pulse:0})}
+function spawnObstacle(){obstacles.push({orbit:rOrbit(),angle:angle+Math.PI*1.15*direction,size:overdrive?.27:.24,nearMissed:false})}
+function spawnPowerup(){if(powerups.length)return;powerups.push({orbit:rOrbit(),angle:angle+Math.PI*1.3*direction,type:Math.random()>.5?'shield':'slow',pulse:0,life:600})}
+function spawnGate(){if(gates.length)return;gates.push({orbit:rOrbit(),angle:angle+Math.PI*1.2*direction,halfSpan:.34,collected:false,life:540})}
+
+function triggerGravityWave(){
+  gravityTimer=180;gravityPull=Math.random()>.5?-1:1;
+  addFloatingText(cx,cy-52,gravityPull<0?"PULLED INWARD!":"PUSHED OUTWARD!","#a855f7");
+  playSound(gravityPull<0?320:620,'sawtooth',.28,.11,gravityPull<0?180:920);
+}
+function switchOrbit(){
+  if(!isPlaying)return;
+  currentOrbit=(currentOrbit+1)%baseOrbits.length;
+  const f=270+currentOrbit*130+combo*25;
+  playSound(f,'sine',.09,.1,f*1.25);
+  createParticles(cx+Math.cos(angle)*playerRadius,cy+Math.sin(angle)*playerRadius,overdrive?'#ff00e5':'#00f0ff',6);
+}
+window.addEventListener('pointerdown',e=>{if(!e.target.closest('button'))switchOrbit()});
+window.addEventListener('keydown',e=>{
+  if(e.code==='Space'||e.code==='ArrowUp'){e.preventDefault();isPlaying?switchOrbit():onStartTap()}
+  else if(e.code==='KeyR'&&!isPlaying)startGame();
+});
+
+function setBadge(t,c){modeBadge.innerText=t;modeBadge.style.color=c;modeBadge.style.borderColor=c+'73'}
+function addCombo(){combo=Math.min(6,combo+1);maxCombo=Math.max(maxCombo,combo);comboTimer=300;comboEl.innerText='COMBO x'+combo}
+
+function updateProgression(){
+  if(score>=10&&!pulseWaveActive){pulseWaveActive=true;setBadge("PULSE WAVE","#38bdf8");addFloatingText(cx,cy-46,"PULSE WAVE!","#38bdf8");playSound(520,'triangle',.28,.13,780)}
+  const gm=Math.floor(score/(singularityActive?8:12));
+  if(gm>gravMilestone){gravMilestone=gm;if(gravityTimer<=0){triggerGravityWave();spawnGate()}}
+  if(score>=18&&baseOrbits.length===2){baseOrbits=[58,108,158];setBadge("3 ORBITS + PULSE","#fbbf24");addFloatingText(cx,cy-46,"3 ORBITS!","#fbbf24");playSound(880,'triangle',.3,.15)}
+  if(score>=28&&!overdrive){overdrive=true;setBadge("OVERDRIVE x2","#ff00e5");addFloatingText(cx,cy-46,"OVERDRIVE!","#ff00e5");playSound(1040,'sawtooth',.35,.13,1480)}
+  if(score>=40&&!singularityActive){singularityActive=true;setBadge("SINGULARITY x3","#f97316");addFloatingText(cx,cy-46,"SINGULARITY!","#f97316");playSound(440,'sawtooth',.45,.15,1760)}
+}
+
+function startGame(){
+  cancelAnimationFrame(rafId);usedRevive=false;ADS.busy=false;reviveBtn.style.display='none';
+  score=0;combo=1;maxCombo=1;comboTimer=0;
+  scoreEl.innerText=0;comboEl.innerText='';gaugeFill.style.width='0%';
+  baseOrbits=[68,122];currentOrbit=1;playerRadius=122;angle=0;baseSpeed=.037;direction=1;pulsePhase=0;coreSpin=0;
+  hasShield=false;slowMoTimer=0;gravityTimer=0;overdrive=false;pulseWaveActive=false;singularityActive=false;
+  gravMilestone=0;dirMilestone=0;sevenMilestone=0;
+  setBadge("2 ORBITS","#00f0ff");
+  trail=[];obstacles=[];collectibles=[];powerups=[];gates=[];particles=[];floatingTexts=[];shake=0;
+  isPlaying=true;overlay.style.opacity='0';
+  setTimeout(()=>{if(isPlaying)overlay.style.display='none'},200);
+  spawnCollectible();spawnObstacle();
+  lastT=performance.now();
+  rafId=requestAnimationFrame(loop);
+}
+$('startBtn').addEventListener('click',onStartTap);
+
+function gameOver(){
+  if(!isPlaying)return;
+  isPlaying=false;shake=18;gaugeFill.style.width='0%';comboEl.innerText='';
+  playSound(150,'sawtooth',.45,.16,55);
+  createParticles(cx+Math.cos(angle)*playerRadius,cy+Math.sin(angle)*playerRadius,'#ff2a5f',35);
+  if(score>bestScore){bestScore=score;try{localStorage.setItem('orbital_best_v5',bestScore)}catch(e){}bestEl.innerText='BEST: '+bestScore}
+  setTimeout(()=>{
+    if(isPlaying)return;
+    titleEl.innerText="GAME OVER";
+    descEl.innerText='Score: '+score+'  |  Max combo: x'+maxCombo;
+    $('startBtn').innerText="PLAY AGAIN";
+    reviveBtn.style.display=(!usedRevive&&ADS.rewardedReady)?'block':'none';
+    overlay.style.display='flex';
+    setTimeout(()=>{if(!isPlaying)overlay.style.opacity='1'},10);
+  },500);
+}
+const norm=a=>(a%(Math.PI*2)+Math.PI*2)%(Math.PI*2);
+function angDiff(a,b){let d=Math.abs(norm(a)-norm(b));return d>Math.PI?Math.PI*2-d:d}
+
+function loop(now){
+  const dt=Math.min(3,Math.max(.2,(now-lastT)/16.667));lastT=now;
+  ctx.fillStyle=singularityActive?'rgba(18,8,12,.34)':overdrive?'rgba(15,6,22,.32)':'rgba(6,9,16,.32)';
+  ctx.fillRect(0,0,width,height);
+  if(isPlaying&&pulseWaveActive)pulsePhase+=.055*dt;
+  coreSpin+=(isPlaying?(singularityActive?.07:.025):.01)*dt;
+  const orbits=getActiveOrbits();
+  const orb=i=>orbits[i]??orbits[orbits.length-1];
+
+  ctx.save();
+  if(shake>.3){ctx.translate((Math.random()-.5)*shake,(Math.random()-.5)*shake);shake*=Math.pow(.88,dt)}
+  if(isPlaying&&(singularityActive||overdrive||pulseWaveActive||gravityTimer>0)){
+    ctx.strokeStyle=singularityActive?'rgba(249,115,22,.14)':gravityTimer>0?'rgba(168,85,247,.12)':overdrive?'rgba(255,0,229,.08)':'rgba(56,189,248,.06)';
+    ctx.lineWidth=10;ctx.strokeRect(5,5,width-10,height-10);
+  }
+  const theme=singularityActive?'#f97316':gravityTimer>0?'#c084fc':overdrive?'#ff00e5':slowMoTimer>0?'#38bdf8':'#00f0ff';
+  ctx.beginPath();ctx.arc(cx,cy,20,0,Math.PI*2);ctx.fillStyle='#131b2e';ctx.fill();
+  ctx.lineWidth=2.5;ctx.strokeStyle=theme;ctx.stroke();
+  ctx.beginPath();ctx.arc(cx,cy,28,coreSpin,coreSpin+Math.PI*1.1);ctx.lineWidth=1.5;ctx.stroke();
+  orbits.forEach((r,i)=>{ctx.beginPath();ctx.arc(cx,cy,r,0,Math.PI*2);ctx.strokeStyle=i===currentOrbit?'rgba(255,255,255,.18)':'rgba(255,255,255,.06)';ctx.lineWidth=2;ctx.stroke()});
+
+  if(isPlaying){
+    if(slowMoTimer>0)slowMoTimer-=dt;
+    if(gravityTimer>0)gravityTimer-=dt;
+    if(combo>1){comboTimer-=dt;if(comboTimer<=0){combo=1;comboEl.innerText=''}}
+    gaugeFill.style.width=Math.max(8,Math.min(100,(baseSpeed-.037)/(.082-.037)*100))+'%';
+    const speed=baseSpeed*(slowMoTimer>0?.55:1)*dt;
+    angle+=speed*direction;
+    const targetR=orb(currentOrbit);
+    const pull=gravityTimer>0?gravityPull*3.2*dt:0;
+    playerRadius+=(targetR-playerRadius)*(1-Math.pow(.72,dt))+pull;
+    playerRadius=Math.max(36,Math.min(205,playerRadius));
+    const px=cx+Math.cos(angle)*playerRadius,py=cy+Math.sin(angle)*playerRadius;
+
+    trail.push({x:px,y:py});if(trail.length>14)trail.shift();
+    trail.forEach((t,i)=>{const k=(i+1)/trail.length;ctx.beginPath();ctx.arc(t.x,t.y,7*k,0,Math.PI*2);ctx.fillStyle=theme;ctx.globalAlpha=.29*k;ctx.fill()});
+    ctx.globalAlpha=1;
+    ctx.beginPath();ctx.arc(px,py,9,0,Math.PI*2);ctx.fillStyle=theme;ctx.shadowBlur=16;ctx.shadowColor=theme;ctx.fill();ctx.shadowBlur=0;
+    if(hasShield){ctx.beginPath();ctx.arc(px,py,15,0,Math.PI*2);ctx.strokeStyle='#10b981';ctx.lineWidth=2.5;ctx.stroke()}
+
+    // Energy orbs
+    for(let i=collectibles.length-1;i>=0;i--){
+      const c=collectibles[i];c.pulse+=.12*dt;
+      const r=orb(c.orbit),x=cx+Math.cos(c.angle)*r,y=cy+Math.sin(c.angle)*r;
+      ctx.beginPath();ctx.arc(x,y,7+Math.sin(c.pulse)*2,0,Math.PI*2);ctx.fillStyle='#fbbf24';ctx.fill();
+      if(Math.hypot(px-x,py-y)<21){
+        const gained=combo*(singularityActive?3:overdrive?2:1);
+        score+=gained;scoreEl.innerText=score;
+        baseSpeed=Math.min(.082,baseSpeed+.001);
+        if(comboTimer>0&&combo>1)comboTimer=300;
+        const dm=Math.floor(score/6);if(dm>dirMilestone){dirMilestone=dm;direction*=-1}
+        playSound(560+score*12,'triangle',.14,.1,700+score*12);
+        createParticles(x,y,'#fbbf24',12);addFloatingText(x,y-10,'+'+gained,'#fbbf24');
+        collectibles.splice(i,1);spawnCollectible();
+        if(obstacles.length<orbits.length+(singularityActive?1:0)&&score>2)spawnObstacle();
+        const sm=Math.floor(score/7);if(sm>sevenMilestone){sevenMilestone=sm;spawnPowerup()}
+        updateProgression();
+      }
+    }
+    // Power-ups
+    for(let i=powerups.length-1;i>=0;i--){
+      const p=powerups[i];p.pulse+=.15*dt;p.life-=dt;
+      if(p.life<=0){powerups.splice(i,1);continue}
+      const r=orb(p.orbit),x=cx+Math.cos(p.angle)*r,y=cy+Math.sin(p.angle)*r,col=p.type==='shield'?'#10b981':'#38bdf8';
+      if(p.life>120||Math.floor(p.life/8)%2){ctx.beginPath();ctx.arc(x,y,8+Math.sin(p.pulse)*2,0,Math.PI*2);ctx.strokeStyle=col;ctx.lineWidth=3;ctx.stroke()}
+      if(Math.hypot(px-x,py-y)<22){
+        if(p.type==='shield'){hasShield=true;addFloatingText(x,y-12,"SHIELD!","#10b981")}
+        else{slowMoTimer=210;addFloatingText(x,y-12,"SLOW-MO!","#38bdf8")}
+        playSound(780,'sine',.25,.14,1120);createParticles(x,y,col,15);powerups.splice(i,1);
+      }
+    }
+    // Gates
+    for(let i=gates.length-1;i>=0;i--){
+      const g=gates[i];g.life-=dt;
+      if(g.life<=0){gates.splice(i,1);continue}
+      g.angle+=speed*.25*direction;
+      const r=orb(g.orbit);
+      if(g.life>120||Math.floor(g.life/8)%2){
+        ctx.beginPath();ctx.arc(cx,cy,r,g.angle-g.halfSpan,g.angle+g.halfSpan);
+        ctx.strokeStyle='#34d399';ctx.lineWidth=5;ctx.setLineDash([7,6]);ctx.stroke();ctx.setLineDash([]);
+      }
+      if(Math.abs(playerRadius-r)<14&&angDiff(angle,g.angle)<g.halfSpan){
+        addCombo();
+        const bonus=3*combo;score+=bonus;scoreEl.innerText=score;
+        playSound(660,'triangle',.22,.14,1320);createParticles(px,py,'#34d399',18);
+        addFloatingText(px,py-18,'GATE! +'+bonus,'#34d399');
+        gates.splice(i,1);updateProgression();
+      }
+    }
+    // Obstacles
+    for(let i=obstacles.length-1;i>=0&&isPlaying;i--){
+      const o=obstacles[i];
+      o.angle-=speed*(singularityActive?.7:.44)*direction;
+      const r=orb(o.orbit),d=angDiff(angle,o.angle),dr=Math.abs(playerRadius-r);
+      ctx.beginPath();ctx.arc(cx,cy,r,o.angle-o.size,o.angle+o.size);
+      ctx.strokeStyle='#ff2a5f';ctx.lineWidth=6.5;ctx.lineCap='round';ctx.stroke();
+      if(dr<14){
+        if(d<o.size){
+          if(hasShield){
+            hasShield=false;shake=10;playSound(220,'square',.25);
+            createParticles(px,py,'#10b981',20);addFloatingText(px,py-15,"SHIELD SAVED YOU!","#10b981");
+            obstacles.splice(i,1);spawnObstacle();
+          }else gameOver();
+        }
+      }else if(!o.nearMissed&&d<o.size*.85&&dr<62){
+        o.nearMissed=true;addCombo();score+=2;scoreEl.innerText=score;
+        playSound(920,'sine',.12,.08,1240);addFloatingText(px,py-16,"CLOSE CALL! +2","#00f0ff");
+        updateProgression();
+      }
+    }
+  }
+
+  for(let i=particles.length-1;i>=0;i--){
+    const p=particles[i];p.x+=p.vx*dt;p.y+=p.vy*dt;p.life-=.03*dt;
+    if(p.life<=0){particles.splice(i,1);continue}
+    ctx.globalAlpha=p.life;ctx.fillStyle=p.color;ctx.fillRect(p.x,p.y,4,4);
+  }
+  ctx.globalAlpha=1;
+  for(let i=floatingTexts.length-1;i>=0;i--){
+    const f=floatingTexts[i];f.y-=.9*dt;f.life-=.022*dt;
+    if(f.life<=0){floatingTexts.splice(i,1);continue}
+    ctx.globalAlpha=f.life;ctx.font="bold 13px system-ui,sans-serif";ctx.fillStyle=f.color;ctx.textAlign="center";ctx.fillText(f.text,f.x,f.y);
+  }
+  ctx.globalAlpha=1;
+  ctx.restore();
+  if(isPlaying||particles.length||floatingTexts.length||shake>.3)rafId=requestAnimationFrame(loop);
+}
+// ===== ADS (AdMob) =====
+const ADS={testMode:true,rewarded:'ca-app-pub-3940256099942544/5224354917',interstitial:'ca-app-pub-3940256099942544/1033173712',rewardedReady:false,interReady:false,rewardOk:false,busy:false,gamesDone:0,sinceAd:0,lastInter:0};
+let usedRevive=false;
+const reviveBtn=$('reviveBtn');
+const AdMob=(window.Capacitor&&Capacitor.Plugins&&Capacitor.Plugins.AdMob)||null;
+const prepRewarded=()=>AdMob&&AdMob.prepareRewardVideoAd({adId:ADS.rewarded,isTesting:ADS.testMode}).catch(()=>{});
+const prepInter=()=>AdMob&&AdMob.prepareInterstitial({adId:ADS.interstitial,isTesting:ADS.testMode}).catch(()=>{});
+async function adsInit(){
+  if(!AdMob)return;
+  try{const ci=await AdMob.requestConsentInfo();if(ci.isConsentFormAvailable&&ci.status==='REQUIRED')await AdMob.showConsentForm()}catch(e){}
+  try{
+    await AdMob.initialize();
+    AdMob.addListener('onRewardVideoAdLoaded',()=>{ADS.rewardedReady=true});
+    AdMob.addListener('onRewardVideoAdFailedToLoad',()=>{ADS.rewardedReady=false;setTimeout(prepRewarded,30000)});
+    AdMob.addListener('onRewardVideoAdReward',()=>{ADS.rewardOk=true});
+    AdMob.addListener('onRewardVideoAdFailedToShow',()=>{ADS.busy=false;usedRevive=false;ADS.rewardedReady=false;prepRewarded()});
+    AdMob.addListener('onRewardVideoAdDismissed',()=>{ADS.rewardedReady=false;prepRewarded();if(ADS.rewardOk){ADS.rewardOk=false;revive()}else{ADS.busy=false;usedRevive=false}});
+    AdMob.addListener('interstitialAdLoaded',()=>{ADS.interReady=true});
+    AdMob.addListener('interstitialAdFailedToLoad',()=>{ADS.interReady=false;setTimeout(prepInter,30000)});
+    AdMob.addListener('interstitialAdFailedToShow',()=>{ADS.interReady=false;prepInter();startGame()});
+    AdMob.addListener('interstitialAdDismissed',()=>{ADS.interReady=false;prepInter();setTimeout(startGame,1500)});
+    prepRewarded();prepInter();
+  }catch(e){}
+}
+function revive(){
+  ADS.busy=false;obstacles=[];trail=[];hasShield=true;combo=1;comboEl.innerText='';
+  spawnObstacle();isPlaying=true;
+  overlay.style.opacity='0';setTimeout(()=>{if(isPlaying)overlay.style.display='none'},200);
+  lastT=performance.now();cancelAnimationFrame(rafId);rafId=requestAnimationFrame(loop);
+}
+reviveBtn.addEventListener('click',()=>{
+  if(!AdMob||ADS.busy||!ADS.rewardedReady||usedRevive)return;
+  ADS.busy=true;usedRevive=true;reviveBtn.style.display='none';
+  AdMob.showRewardVideoAd().catch(()=>{ADS.busy=false;usedRevive=false});
+});
+function onStartTap(){
+  if(ADS.busy)return;
+  const after=titleEl.innerText==="GAME OVER";
+  if(after){ADS.gamesDone++;ADS.sinceAd++}
+  if(after&&AdMob&&ADS.interReady&&ADS.gamesDone>=3&&ADS.sinceAd>=4&&Date.now()-ADS.lastInter>180000){
+    ADS.busy=true;ADS.sinceAd=0;ADS.lastInter=Date.now();
+    AdMob.showInterstitial().catch(()=>{ADS.busy=false;startGame()});
+    return;
+  }
+  startGame();
+}
+window.addEventListener('load',()=>setTimeout(adsInit,500));
+
+</script>
+</body>
+</html>
