@@ -282,7 +282,7 @@ function loop(now){
   if(isPlaying||particles.length||floatingTexts.length||shake>.3)rafId=requestAnimationFrame(loop);
 }
 // ===== ADS (AdMob) =====
-const ADS={testMode:true,rewarded:'ca-app-pub-3940256099942544/5224354917',interstitial:'ca-app-pub-3940256099942544/1033173712',rewardedReady:false,interReady:false,rewardOk:false,busy:false,gamesDone:0,sinceAd:0,lastInter:0};
+const ADS={testMode:false,rewarded:'ca-app-pub-8551993495127096/1003325192',interstitial:'ca-app-pub-8551993495127096/6813747284',rewardedReady:false,interReady:false,rewardOk:false,busy:false,gamesDone:0,sinceAd:0,lastInter:0};
 let usedRevive=false;
 const reviveBtn=$('reviveBtn');
 const AdMob=(window.Capacitor&&Capacitor.Plugins&&Capacitor.Plugins.AdMob)||null;
